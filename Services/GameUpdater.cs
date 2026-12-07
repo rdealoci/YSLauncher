@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text.Json;
@@ -13,6 +14,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Security.Cryptography;
 using System.Text;
+using CG.Web.MegaApiClient;
 using SharpCompress.Archives;
 using SharpCompress.Archives.Rar;
 using System.Net.Sockets;
@@ -30,8 +32,21 @@ namespace YSLauncher.Services;
 
     public class GameUpdater
     {
-        private static readonly HttpClient client = CreateHttpClient();
+        private static volatile HttpClient client = CreateHttpClient(useDoH: false);
+        private static readonly HttpClient _dohClient = new(new SocketsHttpHandler
+        {
+            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+            AutomaticDecompression = DecompressionMethods.All
+        })
+        {
+            Timeout = TimeSpan.FromSeconds(6)
+        };
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (DateTime expiresUtc, IPAddress[] ips)> _dohCache = new(StringComparer.OrdinalIgnoreCase);
+
+        public static bool UseDirectDns { get; private set; } = false;
+
         private const string WP_URL = "https://yanderesimulator.com/download/";
+        private const string URLS_TXT_URL = "https://yanderesimulator.com/urls.txt";
         private const string GameFolderName = "YandereSimulator";
         private const string ExecutableName = "YandereSimulator.exe";
 
@@ -41,18 +56,114 @@ namespace YSLauncher.Services;
 
         public string? CachedDirectUrl { get; private set; }
         public long CachedRemoteSizeBytes { get; private set; } = -1;
+        public string? CachedRemoteSha256 { get; private set; }
+        public DateTime? CachedRemoteDate { get; private set; }
         public string? LastError { get; set; }
 
         private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (DateTime dirWrite, DateTime? date)> _buildDateCache = new(StringComparer.OrdinalIgnoreCase);
         private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (DateTime pathWrite, DateTime versWrite, Dictionary<string, string> map)> _installedMapCache = new(StringComparer.OrdinalIgnoreCase);
 
-        private static HttpClient CreateHttpClient()
+        private static async Task<IPAddress[]?> ResolveViaDohAsync(string host, CancellationToken cancellationToken)
         {
-            var httpClient = new HttpClient(new HttpClientHandler
+            if (IPAddress.TryParse(host, out var parsedIp))
+                return new[] { parsedIp };
+
+            if (_dohCache.TryGetValue(host, out var cached) && cached.expiresUtc > DateTime.UtcNow && cached.ips.Length > 0)
+                return cached.ips;
+
+            string[] endpoints =
             {
-                AutomaticDecompression = System.Net.DecompressionMethods.All
-            });
-            
+                $"https://1.1.1.1/dns-query?name={Uri.EscapeDataString(host)}&type=A",
+                $"https://8.8.8.8/resolve?name={Uri.EscapeDataString(host)}&type=A"
+            };
+
+            foreach (var endpoint in endpoints)
+            {
+                try
+                {
+                    using var req = new HttpRequestMessage(HttpMethod.Get, endpoint);
+                    req.Headers.Accept.ParseAdd("application/dns-json");
+                    using var resp = await _dohClient.SendAsync(req, cancellationToken);
+                    if (!resp.IsSuccessStatusCode) continue;
+
+                    string json = await resp.Content.ReadAsStringAsync(cancellationToken);
+                    using var doc = JsonDocument.Parse(json);
+                    if (!doc.RootElement.TryGetProperty("Answer", out var answers)) continue;
+
+                    var ips = new List<IPAddress>();
+                    foreach (var ans in answers.EnumerateArray())
+                    {
+                        if (ans.TryGetProperty("type", out var typeProp) && typeProp.GetInt32() == 1 &&
+                            ans.TryGetProperty("data", out var dataProp) &&
+                            IPAddress.TryParse(dataProp.GetString(), out var ip))
+                        {
+                            ips.Add(ip);
+                        }
+                    }
+
+                    if (ips.Count > 0)
+                    {
+                        var result = ips.ToArray();
+                        _dohCache[host] = (DateTime.UtcNow.AddSeconds(60), result);
+                        return result;
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    AppLogger.Warning("Network", $"DoH lookup failed at '{endpoint}' for '{host}': {ex.Message}");
+                }
+            }
+
+            return null;
+        }
+
+        private static HttpClient CreateHttpClient(bool useDoH)
+        {
+            var handler = new SocketsHttpHandler
+            {
+                AutomaticDecompression = DecompressionMethods.All,
+                PooledConnectionLifetime = useDoH ? TimeSpan.FromSeconds(30) : TimeSpan.FromMinutes(2),
+                ConnectTimeout = TimeSpan.FromSeconds(15)
+            };
+
+            if (useDoH)
+            {
+                handler.ConnectCallback = async (context, cancellationToken) =>
+                {
+                    string host = context.DnsEndPoint.Host;
+                    int port = context.DnsEndPoint.Port;
+
+                    IPAddress[]? addresses = await ResolveViaDohAsync(host, cancellationToken);
+                    if (addresses == null || addresses.Length == 0)
+                    {
+                        addresses = await Dns.GetHostAddressesAsync(host, cancellationToken);
+                    }
+
+                    Exception? lastEx = null;
+                    foreach (var address in addresses)
+                    {
+                        var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp)
+                        {
+                            NoDelay = true
+                        };
+                        try
+                        {
+                            await socket.ConnectAsync(new IPEndPoint(address, port), cancellationToken);
+                            return new NetworkStream(socket, ownsSocket: true);
+                        }
+                        catch (Exception ex)
+                        {
+                            socket.Dispose();
+                            lastEx = ex;
+                        }
+                    }
+
+                    throw lastEx ?? new SocketException((int)SocketError.HostNotFound);
+                };
+            }
+
+            var httpClient = new HttpClient(handler);
+
             if (OperatingSystem.IsMacOS())
             {
                 httpClient.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15");
@@ -69,7 +180,66 @@ namespace YSLauncher.Services;
             httpClient.DefaultRequestHeaders.Add("Sec-Fetch-Site", "none");
             httpClient.DefaultRequestHeaders.Add("Sec-Fetch-User", "?1");
             httpClient.DefaultRequestHeaders.Add("Upgrade-Insecure-Requests", "1");
+
+            if (useDoH)
+            {
+                httpClient.DefaultRequestHeaders.CacheControl = new CacheControlHeaderValue
+                {
+                    NoCache = true,
+                    NoStore = true,
+                    MustRevalidate = true
+                };
+                httpClient.DefaultRequestHeaders.Pragma.ParseAdd("no-cache");
+            }
+
             return httpClient;
+        }
+
+        public void ResetNetworkAndCaches(bool enableDirectDns = true)
+        {
+            AppLogger.Log("Network", $"Resetting network pool and caches (enableDirectDns={enableDirectDns})...");
+            _buildDateCache.Clear();
+            _installedMapCache.Clear();
+            _dohCache.Clear();
+            CachedDirectUrl = null;
+            CachedRemoteSizeBytes = -1;
+            CachedRemoteSha256 = null;
+            CachedRemoteDate = null;
+            LastError = null;
+
+            UseDirectDns = enableDirectDns;
+            var newClient = CreateHttpClient(enableDirectDns);
+            var oldClient = Interlocked.Exchange(ref client, newClient);
+            try { oldClient.Dispose(); } catch { }
+
+            if (OperatingSystem.IsWindows())
+            {
+                try
+                {
+                    using var proc = Process.Start(new ProcessStartInfo
+                    {
+                        FileName = "ipconfig",
+                        Arguments = "/flushdns",
+                        CreateNoWindow = true,
+                        UseShellExecute = false,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true
+                    });
+                    proc?.WaitForExit(3000);
+                    AppLogger.Log("Network", "Windows DNS resolver cache flushed via ipconfig /flushdns.");
+                }
+                catch (Exception ex)
+                {
+                    AppLogger.Warning("Network", "Could not run ipconfig /flushdns.", ex);
+                }
+            }
+        }
+
+        private static string WithNoCacheQuery(string url)
+        {
+            if (!UseDirectDns) return url;
+            string sep = url.Contains('?') ? "&" : "?";
+            return $"{url}{sep}_nc={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}";
         }
 
         private static async Task<string> GetStringWithTimeoutAsync(string url, TimeSpan timeout, CancellationToken cancellationToken = default)
@@ -78,7 +248,15 @@ namespace YSLauncher.Services;
             using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
             try
             {
-                return await client.GetStringAsync(url, linkedCts.Token);
+                using var req = new HttpRequestMessage(HttpMethod.Get, url);
+                if (UseDirectDns)
+                {
+                    req.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true, NoStore = true };
+                    req.Headers.Pragma.ParseAdd("no-cache");
+                }
+                using var resp = await client.SendAsync(req, linkedCts.Token);
+                resp.EnsureSuccessStatusCode();
+                return await resp.Content.ReadAsStringAsync(linkedCts.Token);
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
@@ -92,7 +270,13 @@ namespace YSLauncher.Services;
             using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
             try
             {
-                return await client.GetAsync(url, completionOption, linkedCts.Token);
+                using var req = new HttpRequestMessage(HttpMethod.Get, url);
+                if (UseDirectDns)
+                {
+                    req.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true, NoStore = true };
+                    req.Headers.Pragma.ParseAdd("no-cache");
+                }
+                return await client.SendAsync(req, completionOption, linkedCts.Token);
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
@@ -469,17 +653,25 @@ namespace YSLauncher.Services;
                 cancellationToken.ThrowIfCancellationRequested();
                 CachedDirectUrl = null;
                 CachedRemoteSizeBytes = -1;
+                CachedRemoteSha256 = null;
+                CachedRemoteDate = null;
                 LastError = null;
 
                 string? mediaFirePageUrl = null;
+                string? megaPageUrl = null;
 
                 try
                 {
-                    string blogContent = await GetStringWithTimeoutAsync("https://yanderedev.wordpress.com/downloads/", TimeSpan.FromSeconds(15), cancellationToken);
+                    string blogContent = await GetStringWithTimeoutAsync(WithNoCacheQuery("https://yanderedev.wordpress.com/downloads/"), TimeSpan.FromSeconds(15), cancellationToken);
                     var mfBlogMatch = Regex.Match(blogContent, @"https?://(?:www\.)?mediafire\.com/file/[a-zA-Z0-9_]+/[^\s""'<>]+");
                     if (mfBlogMatch.Success)
                     {
                         mediaFirePageUrl = mfBlogMatch.Value;
+                    }
+                    var megaBlogMatch = Regex.Match(blogContent, @"https?://mega\.nz/file/[a-zA-Z0-9_-]+#[a-zA-Z0-9_-]+");
+                    if (megaBlogMatch.Success)
+                    {
+                        megaPageUrl = megaBlogMatch.Value;
                     }
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -491,15 +683,26 @@ namespace YSLauncher.Services;
                     AppLogger.Warning("UpdateCheck", "Could not query the WordPress download page.", ex);
                 }
 
-                if (string.IsNullOrEmpty(mediaFirePageUrl))
+                if (string.IsNullOrEmpty(mediaFirePageUrl) || string.IsNullOrEmpty(megaPageUrl))
                 {
                     try
                     {
-                        string wpContent = await GetStringWithTimeoutAsync(WP_URL, TimeSpan.FromSeconds(15), cancellationToken);
-                        var mfMatch = Regex.Match(wpContent, @"https?://(?:www\.)?mediafire\.com/file/[a-zA-Z0-9_]+/[^\s""'<>]+");
-                        if (mfMatch.Success)
+                        string wpContent = await GetStringWithTimeoutAsync(WithNoCacheQuery(WP_URL), TimeSpan.FromSeconds(15), cancellationToken);
+                        if (string.IsNullOrEmpty(mediaFirePageUrl))
                         {
-                            mediaFirePageUrl = mfMatch.Value;
+                            var mfMatch = Regex.Match(wpContent, @"https?://(?:www\.)?mediafire\.com/file/[a-zA-Z0-9_]+/[^\s""'<>]+");
+                            if (mfMatch.Success)
+                            {
+                                mediaFirePageUrl = mfMatch.Value;
+                            }
+                        }
+                        if (string.IsNullOrEmpty(megaPageUrl))
+                        {
+                            var megaMatch = Regex.Match(wpContent, @"https?://mega\.nz/file/[a-zA-Z0-9_-]+#[a-zA-Z0-9_-]+");
+                            if (megaMatch.Success)
+                            {
+                                megaPageUrl = megaMatch.Value;
+                            }
                         }
                     }
                     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -509,6 +712,27 @@ namespace YSLauncher.Services;
                     catch (Exception ex)
                     {
                         AppLogger.Warning("UpdateCheck", "Could not query the official download page.", ex);
+                    }
+                }
+
+                if (string.IsNullOrEmpty(megaPageUrl))
+                {
+                    try
+                    {
+                        string urlsTxt = await GetStringWithTimeoutAsync(WithNoCacheQuery(URLS_TXT_URL), TimeSpan.FromSeconds(10), cancellationToken);
+                        var megaUrlsMatch = Regex.Match(urlsTxt, @"https?://mega\.nz/file/[a-zA-Z0-9_-]+#[a-zA-Z0-9_-]+");
+                        if (megaUrlsMatch.Success)
+                        {
+                            megaPageUrl = megaUrlsMatch.Value;
+                        }
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLogger.Warning("UpdateCheck", "Could not query urls.txt for mirror links.", ex);
                     }
                 }
 
@@ -556,6 +780,13 @@ namespace YSLauncher.Services;
                                         long.TryParse(sizeStr, out long pSize))
                                     {
                                         CachedRemoteSizeBytes = pSize;
+                                    }
+
+                                    if (fileInfo.TryGetProperty("hash", out var hashProp) &&
+                                        hashProp.GetString() is string mfHash &&
+                                        !string.IsNullOrWhiteSpace(mfHash))
+                                    {
+                                        CachedRemoteSha256 = mfHash.Trim().ToLowerInvariant();
                                     }
 
                                     if (fileInfo.TryGetProperty("links", out var linksProp))
@@ -625,16 +856,70 @@ namespace YSLauncher.Services;
                     }
                 }
 
-                // Resolve official direct zip URL proactively so download is immediately available
+                if (string.IsNullOrEmpty(CachedDirectUrl) && !string.IsNullOrEmpty(megaPageUrl))
+                {
+                    try
+                    {
+                        var megaClient = new MegaApiClient();
+                        await megaClient.LoginAnonymousAsync();
+                        var node = await megaClient.GetNodeFromLinkAsync(new Uri(megaPageUrl));
+                        DateTime? megaDate = (node.ModificationDate ?? node.CreationDate)?.Date;
+
+                        bool megaDateAcceptable = !remoteDate.HasValue || !megaDate.HasValue || megaDate.Value >= remoteDate.Value.AddDays(-1);
+                        if (megaDateAcceptable)
+                        {
+                            CachedDirectUrl = megaPageUrl;
+                            if (!remoteDate.HasValue && megaDate.HasValue)
+                                remoteDate = megaDate;
+                            if (CachedRemoteSizeBytes <= 0 && node.Size > 0)
+                                CachedRemoteSizeBytes = node.Size;
+
+                            AppLogger.Log("UpdateCheck", $"Resolved Latest mirror via MEGA: size={node.Size}, date={megaDate:yyyy-MM-dd}");
+                        }
+                        else
+                        {
+                            AppLogger.Warning("UpdateCheck", $"MEGA mirror appears older ({megaDate:yyyy-MM-dd}) than MediaFire ({remoteDate:yyyy-MM-dd}); skipping stale MEGA mirror.");
+                        }
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLogger.Warning("UpdateCheck", "Could not inspect MEGA mirror metadata.", ex);
+                    }
+                }
+
                 if (string.IsNullOrEmpty(CachedDirectUrl))
                 {
                     try
                     {
-                        string wpContent = await GetStringWithTimeoutAsync(WP_URL, TimeSpan.FromSeconds(15), cancellationToken);
-                        var directZipMatch = Regex.Match(wpContent, @"href=""(https://yanderesimulator\.com/dl/[^""]+)""");
+                        string wpContent = await GetStringWithTimeoutAsync(WithNoCacheQuery(WP_URL), TimeSpan.FromSeconds(15), cancellationToken);
+                        var directZipMatch = Regex.Match(wpContent, @"href=""(https://(?:dl\.)?yanderesimulator\.com/(?:dl/)?[^""]+)""");
                         if (directZipMatch.Success)
                         {
-                            CachedDirectUrl = directZipMatch.Groups[1].Value.Replace("&amp;", "&");
+                            string candidateUrl = directZipMatch.Groups[1].Value.Replace("&amp;", "&");
+                            using var headResp = await GetAsyncWithTimeoutAsync(candidateUrl, HttpCompletionOption.ResponseHeadersRead, TimeSpan.FromSeconds(15), cancellationToken);
+                            if (headResp.IsSuccessStatusCode)
+                            {
+                                DateTime? lastMod = headResp.Content.Headers.LastModified?.DateTime.Date;
+                                long? len = headResp.Content.Headers.ContentLength;
+
+                                bool staleByDate = remoteDate.HasValue && lastMod.HasValue && lastMod.Value < remoteDate.Value.AddDays(-1);
+                                bool staleByExactMismatch = CachedRemoteSizeBytes > 0 && len.HasValue && len.Value != CachedRemoteSizeBytes && (!lastMod.HasValue || (remoteDate.HasValue && lastMod.Value < remoteDate.Value));
+
+                                if (staleByDate || staleByExactMismatch)
+                                {
+                                    AppLogger.Warning("UpdateCheck", $"Rejected stale direct mirror '{candidateUrl}' (LastModified={lastMod:yyyy-MM-dd}, Length={len}, ExpectedDate={remoteDate:yyyy-MM-dd}, ExpectedSize={CachedRemoteSizeBytes}).");
+                                }
+                                else
+                                {
+                                    CachedDirectUrl = candidateUrl;
+                                    if (len.HasValue && CachedRemoteSizeBytes <= 0)
+                                        CachedRemoteSizeBytes = len.Value;
+                                }
+                            }
                         }
                     }
                     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -647,7 +932,7 @@ namespace YSLauncher.Services;
                     }
                 }
 
-                if (!string.IsNullOrEmpty(CachedDirectUrl))
+                if (!string.IsNullOrEmpty(CachedDirectUrl) && !CachedDirectUrl.Contains("mega.nz", StringComparison.OrdinalIgnoreCase))
                 {
                     try
                     {
@@ -669,6 +954,8 @@ namespace YSLauncher.Services;
                         AppLogger.Warning("UpdateCheck", "Could not read the remote archive headers.", ex);
                     }
                 }
+
+                CachedRemoteDate = remoteDate;
 
                 if (remoteDate == null)
                 {
@@ -805,7 +1092,24 @@ namespace YSLauncher.Services;
                 Directory.CreateDirectory(gameDir);
 
                 StatusChanged?.Invoke(this, I18n.T("Downloading"));
-                await DownloadFileMultiThreadedAsync(urlToDownload, archivePath, 4, cancellationToken: cancellationToken);
+                if (urlToDownload.Contains("mega.nz", StringComparison.OrdinalIgnoreCase))
+                {
+                    await DownloadFileFromMegaAsync(urlToDownload, archivePath, cancellationToken);
+                }
+                else
+                {
+                    await DownloadFileMultiThreadedAsync(urlToDownload, archivePath, 4, cancellationToken: cancellationToken);
+                }
+
+                bool shaMatchedMediaFire = false;
+                if (version == "Latest" && !string.IsNullOrEmpty(CachedRemoteSha256) && File.Exists(archivePath))
+                {
+                    string actualSha = await Task.Run(() => ComputeFileSha256(archivePath), cancellationToken);
+                    shaMatchedMediaFire = string.Equals(actualSha, CachedRemoteSha256, StringComparison.OrdinalIgnoreCase);
+                    AppLogger.Log("Install", shaMatchedMediaFire
+                        ? $"Verified downloaded archive SHA-256 matches official MediaFire hash ({actualSha})."
+                        : $"Downloaded archive SHA-256 ({actualSha}) differs from MediaFire hash ({CachedRemoteSha256}); will verify extracted build date.");
+                }
 
                 StatusChanged?.Invoke(this, string.Format(I18n.T("ExtractingProgress"), 0));
                 ProgressChanged?.Invoke(this, 0);
@@ -944,6 +1248,14 @@ namespace YSLauncher.Services;
                     catch (Exception ex) { throw new IOException("Could not finalize the game installation.", ex); }
 
                     if (FindExecutable(gameDir) == null) throw new FileNotFoundException(I18n.T("MissingExe"));
+                    if (version == "Latest" && !shaMatchedMediaFire && CachedRemoteDate.HasValue)
+                    {
+                        var extractedDate = GetLocalBuildDateFromDirectory(gameDir);
+                        if (extractedDate.HasValue && extractedDate.Value.Date < CachedRemoteDate.Value.Date.AddDays(-1))
+                        {
+                            throw new InvalidDataException(I18n.T("ErrStaleMirror"));
+                        }
+                    }
                     if (version == "Latest" && CachedRemoteSizeBytes > 0)
                     {
                         SaveVersionBytes(installPath, version, CachedRemoteSizeBytes, gameDir);
@@ -995,6 +1307,40 @@ namespace YSLauncher.Services;
                 return $"{gb:F2} GB";
             }
             return $"{mb:F1} MB";
+        }
+
+        private async Task DownloadFileFromMegaAsync(string megaUrl, string destination, CancellationToken cancellationToken)
+        {
+            AppLogger.Log("Download", $"Starting MEGA download from '{megaUrl}'...");
+            var megaClient = new MegaApiClient();
+            await megaClient.LoginAnonymousAsync();
+
+            var node = await megaClient.GetNodeFromLinkAsync(new Uri(megaUrl));
+            long totalBytes = node.Size;
+            StorageSpace.EnsureAvailable(destination, StorageSpace.DownloadBudget(totalBytes, 2 * StorageSpace.GiB));
+
+            if (File.Exists(destination)) File.Delete(destination);
+
+            int lastPercentage = -1;
+            long lastReportTime = 0;
+            var progress = new Progress<double>(pct =>
+            {
+                int percentage = Math.Clamp((int)Math.Round(pct), 0, 100);
+                long now = Environment.TickCount64;
+                if ((percentage != lastPercentage && now - lastReportTime > 200) || percentage == 100)
+                {
+                    lastPercentage = percentage;
+                    lastReportTime = now;
+                    ProgressChanged?.Invoke(this, percentage);
+                    long downloaded = (long)(totalBytes * (pct / 100.0));
+                    string curStr = FormatBytes(downloaded);
+                    string totStr = FormatBytes(totalBytes);
+                    StatusChanged?.Invoke(this, string.Format(I18n.T("GameDLProgress"), curStr, totStr, percentage));
+                }
+            });
+
+            await megaClient.DownloadFileAsync(new Uri(megaUrl), destination, progress, cancellationToken);
+            ProgressChanged?.Invoke(this, 100);
         }
 
         public async Task DownloadFileMultiThreadedAsync(string url, string destination, int chunks, string? prefix = null, CancellationToken cancellationToken = default)
@@ -1426,6 +1772,130 @@ namespace YSLauncher.Services;
             }
         }
 
+        public static readonly HashSet<string> KnownOfficialPoseModHashes = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "805b1663658bce14eb38e252a428658d6805feb45a95d3d4dc560915f97dcd97"
+        };
+
+        public static string ComputeFileSha256(string filePath)
+        {
+            using var stream = File.OpenRead(filePath);
+            using var sha256 = SHA256.Create();
+            byte[] hash = sha256.ComputeHash(stream);
+            return Convert.ToHexString(hash).ToLowerInvariant();
+        }
+
+        public static string? FindPoseModZip(string? installPath, string? version, GameUpdater? updater = null)
+        {
+            if (string.IsNullOrWhiteSpace(installPath)) return null;
+
+            var candidates = new List<string>();
+
+            if (!string.IsNullOrEmpty(version) && updater != null)
+            {
+                string? gameDir = updater.GetGameDirectory(installPath, version);
+                if (!string.IsNullOrEmpty(gameDir) && Directory.Exists(gameDir))
+                {
+                    candidates.Add(gameDir);
+                    candidates.Add(Path.Combine(gameDir, "Mods"));
+                }
+            }
+
+            if (Directory.Exists(installPath))
+            {
+                candidates.Add(installPath);
+                candidates.Add(Path.Combine(installPath, "Mods"));
+                candidates.Add(Path.Combine(installPath, "vers"));
+            }
+
+            foreach (var dir in candidates.Distinct())
+            {
+                if (!Directory.Exists(dir)) continue;
+
+                try
+                {
+                    foreach (var file in Directory.EnumerateFiles(dir, "*.zip", SearchOption.TopDirectoryOnly))
+                    {
+                        string name = Path.GetFileName(file);
+                        if (name.Contains("posemod", StringComparison.OrdinalIgnoreCase))
+                        {
+                            return file;
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    AppLogger.Warning("PoseMod", $"Could not search for PoseMod zip in '{dir}': {ex.Message}");
+                }
+            }
+
+            return null;
+        }
+
+        public static bool InstallPoseModFromZip(string zipPath, string targetGameDir)
+        {
+            if (!File.Exists(zipPath) || string.IsNullOrWhiteSpace(targetGameDir) || !Directory.Exists(targetGameDir))
+                return false;
+
+            try
+            {
+                AppLogger.Log("PoseMod", $"Starting installation from zip '{zipPath}' into '{targetGameDir}'...");
+                using var archive = ZipFile.OpenRead(zipPath);
+
+                var fileEntries = archive.Entries
+                    .Where(e => !string.IsNullOrEmpty(e.FullName) && !e.FullName.EndsWith("/") && !e.FullName.EndsWith("\\"))
+                    .ToList();
+
+                if (fileEntries.Count == 0)
+                {
+                    AppLogger.Warning("PoseMod", "Zip archive contains no extractable files.");
+                    return false;
+                }
+
+                string? commonRoot = null;
+                string first = fileEntries[0].FullName.Replace('\\', '/');
+                int slashIdx = first.IndexOf('/');
+                if (slashIdx > 0)
+                {
+                    string candidateRoot = first.Substring(0, slashIdx + 1);
+                    if (fileEntries.All(e => e.FullName.Replace('\\', '/').StartsWith(candidateRoot, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        commonRoot = candidateRoot;
+                    }
+                }
+
+                int extractedCount = 0;
+                foreach (var entry in fileEntries)
+                {
+                    string relPath = entry.FullName.Replace('\\', '/');
+                    if (commonRoot != null && relPath.StartsWith(commonRoot, StringComparison.OrdinalIgnoreCase))
+                    {
+                        relPath = relPath.Substring(commonRoot.Length);
+                    }
+
+                    if (string.IsNullOrWhiteSpace(relPath)) continue;
+
+                    string destFileName = GetSafeExtractionPath(targetGameDir, relPath.Replace('/', Path.DirectorySeparatorChar));
+                    string? parentDir = Path.GetDirectoryName(destFileName);
+                    if (!string.IsNullOrEmpty(parentDir) && !Directory.Exists(parentDir))
+                    {
+                        Directory.CreateDirectory(parentDir);
+                    }
+
+                    entry.ExtractToFile(destFileName, overwrite: true);
+                    extractedCount++;
+                }
+
+                AppLogger.Log("PoseMod", $"Successfully installed {extractedCount} files from '{zipPath}' into '{targetGameDir}'.");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Error("PoseMod", $"Failed to install PoseMod from '{zipPath}'.", ex);
+                return false;
+            }
+        }
+
         public record GameInstallationInfo(bool IsInstalled, string? GameDirectory, string? ExecutablePath, DateTime? BuildDate);
 
         public GameInstallationInfo GetInstallationInfo(string installPath, string version, Dictionary<string, string>? map = null)
@@ -1484,7 +1954,9 @@ namespace YSLauncher.Services;
 
             string safeName = "default";
             string runnerName = runner.Name.ToLowerInvariant();
-            if (runnerName.Contains("crossover") && (runnerName.Contains("24") || runnerName.Contains("wine 9")))
+            if (runnerName.Contains("sikarugir") || runnerName.Contains("dxmt"))
+                safeName = "wine_sikarugir_10";
+            else if (runnerName.Contains("crossover") && (runnerName.Contains("24") || runnerName.Contains("wine 9")))
                 safeName = "wine_crossover_24";
             else if ((runnerName.Contains("crossover") || runnerName.Contains("wc")) && (runnerName.Contains("23") || runnerName.Contains("wine 8")))
                 safeName = "wine_crossover_23";
@@ -1751,6 +2223,11 @@ namespace YSLauncher.Services;
                                 {
                                     AppLogger.Log("Launch", "PoseMod launch on GPTK: Omitting -force-d3d12 for injector.");
                                 }
+                            }
+                            else if (LinuxEngine.IsMacDxmtRunner(runnerRoot, linuxRunner?.Name, linuxRunner?.TargetFolderName))
+                            {
+                                psi.EnvironmentVariables["WINEDLLOVERRIDES"] = "d3d11=b;d3d10core=b;dxgi=b";
+                                AppLogger.Log("Launch", "Using DXMT builtin overrides (d3d11=b;d3d10core=b;dxgi=b).");
                             }
                             else
                             {

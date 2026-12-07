@@ -102,6 +102,27 @@
             <Setter Property="Background" Value="#52010E"/>
             <Setter Property="TextBlock.Foreground" Value="White"/>
         </Style>
+        <Style Selector="Button#PlayButton.posemod-install">
+            <Setter Property="Background" Value="#FF7043"/>
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+        <Style Selector="Button#PlayButton.posemod-install /template/ ContentPresenter">
+            <Setter Property="Background" Value="#FF7043"/>
+            <Setter Property="TextBlock.Foreground" Value="White"/>
+        </Style>
+        <Style Selector="Button#PlayButton.posemod-install /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#FF7043"/>
+            <Setter Property="TextBlock.Foreground" Value="White"/>
+        </Style>
+        <Style Selector="Button#PlayButton.posemod-install:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#F4511E"/>
+            <Setter Property="TextBlock.Foreground" Value="White"/>
+        </Style>
+        <Style Selector="Button#PlayButton.posemod-install:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#E64A19"/>
+            <Setter Property="TextBlock.Foreground" Value="White"/>
+        </Style>
         <Style Selector="Button.playing /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="#E53935"/>
             <Setter Property="TextBlock.Foreground" Value="White"/>
@@ -363,7 +384,7 @@
             <Setter Property="Foreground" Value="#E88CA6"/>
         </Style>
 
-        <Style Selector="Button#LatestPostButton, Button#AutoUpdateButton">
+        <Style Selector="Button#LatestPostButton, Button#AutoUpdateButton, Button#LauncherUpdateButton, Button#NetworkRefreshButton">
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Foreground" Value="#706865"/>
             <Setter Property="BorderThickness" Value="0"/>
@@ -380,27 +401,30 @@
                 </Transitions>
             </Setter>
         </Style>
-        <Style Selector="Button#LatestPostButton /template/ ContentPresenter, Button#AutoUpdateButton /template/ ContentPresenter">
+        <Style Selector="Button#LatestPostButton /template/ ContentPresenter, Button#AutoUpdateButton /template/ ContentPresenter, Button#LauncherUpdateButton /template/ ContentPresenter, Button#NetworkRefreshButton /template/ ContentPresenter">
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="CornerRadius" Value="14"/>
         </Style>
-        <Style Selector="Button#LatestPostButton:pointerover /template/ ContentPresenter, Button#AutoUpdateButton:pointerover /template/ ContentPresenter">
+        <Style Selector="Button#LatestPostButton:pointerover /template/ ContentPresenter, Button#AutoUpdateButton:pointerover /template/ ContentPresenter, Button#LauncherUpdateButton:pointerover /template/ ContentPresenter, Button#NetworkRefreshButton:pointerover /template/ ContentPresenter">
             <Setter Property="Background" Value="#15000000"/>
             <Setter Property="BorderThickness" Value="0"/>
         </Style>
-        <Style Selector="Button#LatestPostButton:pointerover, Button#AutoUpdateButton:pointerover">
-            <Setter Property="Foreground" Value="#E88CA6"/>
+        <Style Selector="Button#LatestPostButton:pointerover, Button#AutoUpdateButton:pointerover, Button#LauncherUpdateButton:pointerover, Button#NetworkRefreshButton:pointerover">
+            <Setter Property="Foreground" Value="#4A88C9"/>
             <Setter Property="RenderTransform" Value="scale(1.1)"/>
         </Style>
         <Style Selector="Button#AutoUpdateButton.active">
             <Setter Property="Foreground" Value="#E88CA6"/>
         </Style>
-        <Style Selector="Button#LatestPostButton:pressed /template/ ContentPresenter, Button#AutoUpdateButton:pressed /template/ ContentPresenter">
+        <Style Selector="Button#NetworkRefreshButton.active">
+            <Setter Property="Foreground" Value="#4A88C9"/>
+        </Style>
+        <Style Selector="Button#LatestPostButton:pressed /template/ ContentPresenter, Button#AutoUpdateButton:pressed /template/ ContentPresenter, Button#LauncherUpdateButton:pressed /template/ ContentPresenter, Button#NetworkRefreshButton:pressed /template/ ContentPresenter">
             <Setter Property="Background" Value="#30000000"/>
             <Setter Property="BorderThickness" Value="0"/>
         </Style>
-        <Style Selector="Button#LatestPostButton:pressed, Button#AutoUpdateButton:pressed">
+        <Style Selector="Button#LatestPostButton:pressed, Button#AutoUpdateButton:pressed, Button#LauncherUpdateButton:pressed, Button#NetworkRefreshButton:pressed">
             <Setter Property="RenderTransform" Value="scale(0.95)"/>
         </Style>
     </Window.Styles>
@@ -800,32 +824,82 @@
                           HorizontalAlignment="Center"
                           VerticalAlignment="Center"/>
             </Button>
+
+            <Button x:Name="NetworkRefreshButton"
+                    Width="28"
+                    Height="28"
+                    CornerRadius="14"
+                    Background="Transparent"
+                    BorderThickness="0"
+                    Padding="0"
+                    Cursor="Hand"
+                    RenderTransformOrigin="50%,50%"
+                    ToolTip.Placement="Top"
+                    ToolTip.VerticalOffset="-8"
+                    ToolTip.ShowDelay="200"
+                    ToolTip.Tip="Limpar cache DNS/rede e verificar novamente"
+                    Click="NetworkRefreshButton_Click">
+                <PathIcon x:Name="NetworkRefreshIcon"
+                          Data="M17.65 6.35A7.958 7.958 0 0012 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0112 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"
+                          Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                          Width="18"
+                          Height="18"
+                          HorizontalAlignment="Center"
+                          VerticalAlignment="Center"/>
+            </Button>
         </StackPanel>
 
-        <Border x:Name="CustomModeStatusContainer"
-                Grid.Row="2"
-                HorizontalAlignment="Right"
-                VerticalAlignment="Bottom"
-                Margin="0,0,10,10"
-                Width="28"
-                Height="28"
-                CornerRadius="14"
-                Background="Transparent"
-                Cursor="Hand"
-                ZIndex="50"
-                ToolTip.Placement="Top"
-                ToolTip.VerticalOffset="-8"
-                ToolTip.ShowDelay="200"
-                ToolTip.Tip="Custom Mode não salvo"
-                PointerPressed="CustomModeStatusContainer_PointerPressed">
-            <PathIcon x:Name="CustomModeStatusIcon"
-                      Data="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
-                      Foreground="#E53935"
-                      Width="18"
-                      Height="18"
-                      HorizontalAlignment="Center"
-                      VerticalAlignment="Center"/>
-        </Border>
+        <StackPanel Grid.Row="2"
+                    Orientation="Horizontal"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Bottom"
+                    Margin="0,0,10,10"
+                    Spacing="4"
+                    ZIndex="50">
+            <Button x:Name="LauncherUpdateButton"
+                    Width="28"
+                    Height="28"
+                    CornerRadius="14"
+                    Background="Transparent"
+                    BorderThickness="0"
+                    Padding="0"
+                    Cursor="Hand"
+                    IsVisible="False"
+                    RenderTransformOrigin="50%,50%"
+                    ToolTip.Placement="Top"
+                    ToolTip.VerticalOffset="-8"
+                    ToolTip.ShowDelay="200"
+                    ToolTip.Tip="Alguns bugs foram corrigidos no launcher! Clique para atualizar."
+                    Click="LauncherUpdateButton_Click">
+                <PathIcon x:Name="LauncherUpdateIcon"
+                          Data="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"
+                          Foreground="#4A88C9"
+                          Width="18"
+                          Height="18"
+                          HorizontalAlignment="Center"
+                          VerticalAlignment="Center"/>
+            </Button>
+
+            <Border x:Name="CustomModeStatusContainer"
+                    Width="28"
+                    Height="28"
+                    CornerRadius="14"
+                    Background="Transparent"
+                    Cursor="Hand"
+                    ToolTip.Placement="Top"
+                    ToolTip.VerticalOffset="-8"
+                    ToolTip.ShowDelay="200"
+                    ToolTip.Tip="Custom Mode não salvo"
+                    PointerPressed="CustomModeStatusContainer_PointerPressed">
+                <PathIcon x:Name="CustomModeStatusIcon"
+                          Data="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
+                          Foreground="#E53935"
+                          Width="18"
+                          Height="18"
+                          HorizontalAlignment="Center"
+                          VerticalAlignment="Center"/>
+            </Border>
+        </StackPanel>
     </Grid>
 
     <Grid x:Name="LanguageScreen" IsVisible="False" Background="#E0120E12">
@@ -1304,6 +1378,21 @@
             </Border>
         </Grid>
 
+        <!-- Atualização do Launcher -->
+        <Grid x:Name="LauncherUpdateModal" ZIndex="180" Background="#99000000" IsVisible="False">
+            <Border Background="#F9F6F5" CornerRadius="12" Padding="25" Margin="20" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="360" BoxShadow="0 10 40 0 #B0000000">
+                <StackPanel Spacing="16">
+                    <TextBlock x:Name="LauncherUpdateModalTitle" Text="Atualização do Launcher" FontSize="26" HorizontalAlignment="Center" Foreground="#FF3B7C" FontWeight="Bold" LetterSpacing="1"/>
+                    <TextBlock x:Name="LauncherUpdateModalDesc" Text="Alguns bugs foram corrigidos no launcher! Deseja atualizar agora?" TextWrapping="Wrap" FontSize="20" Foreground="#555555" TextAlignment="Center"/>
+                    <TextBlock x:Name="LauncherUpdateStatusText" Text="" FontSize="17" Foreground="#4A88C9" HorizontalAlignment="Center" TextAlignment="Center" IsVisible="False"/>
+                    <ProgressBar x:Name="LauncherUpdateProgressBar" Height="6" Maximum="100" Value="0" IsVisible="False" Foreground="#4A88C9"/>
+                    
+                    <Button x:Name="LauncherUpdateYesButton" Classes="ModalPrimaryBtn" Content="Sim, atualizar" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" FontSize="21" Height="45" Click="LauncherUpdateYesButton_Click"/>
+                    <Button x:Name="LauncherUpdateNoButton" Classes="ModalCancelBtn" Content="Depois" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" FontSize="19" Height="35" Click="LauncherUpdateNoButton_Click"/>
+                </StackPanel>
+            </Border>
+        </Grid>
+
         <!-- Notificações de Atualização -->
         <Grid x:Name="NotificationModal" ZIndex="180" Background="#99000000" IsVisible="False">
             <Border Background="#F9F6F5" CornerRadius="12" Padding="25" Margin="20" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="350" BoxShadow="0 10 40 0 #B0000000">
@@ -1341,6 +1430,20 @@
                     
                     <Button x:Name="UpdateConfirmYesButton" Classes="ModalPrimaryBtn" Content="Sim, atualizar" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" FontSize="21" Height="45" Click="UpdateConfirmYesButton_Click"/>
                     <Button x:Name="UpdateConfirmNoButton" Classes="ModalCancelBtn" Content="Cancelar" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" FontSize="19" Height="35" Click="UpdateConfirmNoButton_Click"/>
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <!-- Instalar PoseMod Modal -->
+        <Grid x:Name="PoseModInstallModal" ZIndex="180" Background="#99000000" IsVisible="False">
+            <Border Background="#F9F6F5" CornerRadius="12" Padding="25" Margin="20" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="360" BoxShadow="0 10 40 0 #B0000000">
+                <StackPanel Spacing="16">
+                    <TextBlock x:Name="PoseModInstallTitle" Text="Instalar PoseMod" FontSize="26" HorizontalAlignment="Center" Foreground="#FF3B7C" FontWeight="Bold" LetterSpacing="1"/>
+                    <TextBlock x:Name="PoseModInstallDesc" Text="Deseja instalar o Posemod?" TextWrapping="Wrap" FontSize="20" Foreground="#555555" TextAlignment="Center"/>
+                    <TextBlock x:Name="PoseModInstallWarning" Text="Versão diferente da original, deseja manter?" TextWrapping="Wrap" FontSize="18" Foreground="#D35400" FontWeight="SemiBold" HorizontalAlignment="Center" TextAlignment="Center" IsVisible="False"/>
+                    
+                    <Button x:Name="PoseModInstallYesButton" Classes="ModalPrimaryBtn" Content="Sim, instalar" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" FontSize="21" Height="45" Click="PoseModInstallYesButton_Click"/>
+                    <Button x:Name="PoseModInstallCancelButton" Classes="ModalCancelBtn" Content="Cancelar" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" FontSize="19" Height="35" Click="PoseModInstallCancelButton_Click"/>
                 </StackPanel>
             </Border>
         </Grid>

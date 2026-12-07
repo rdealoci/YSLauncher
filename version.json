@@ -1,0 +1,7 @@
+{
+  "version": "1.0.0",
+  "message": "Alguns bugs foram corrigidos no launcher!",
+  "download_win": "https://github.com/rdealoci/YSLauncher/releases/download/bv1.0/YSLauncher.exe",
+  "download_linux": "https://github.com/rdealoci/YSLauncher/releases/download/bv1.0/YSLauncher-linux",
+  "download_mac": "https://github.com/rdealoci/YSLauncher/releases/download/bv1.0/YSLauncher.dmg"
+}

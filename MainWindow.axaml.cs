@@ -29,6 +29,8 @@ namespace YSLauncher
         private bool _isPlaying = false;
         private GameProcessSession? _runningGameProcess = null;
         private bool _isPoseModShiftHeld = false;
+        private string? _pendingPoseModZipPath;
+        private string? _pendingPoseModTargetDir;
         private int _operationDepth;
         private bool _isStopping;
         private CancellationTokenSource? _downloadCancellation;
@@ -38,6 +40,7 @@ namespace YSLauncher
         private bool _isUpdatingTextProgrammatically = false;
         private bool _isCheckingUpdates = false;
         private bool _hasUpdateAvailable = false;
+        private LauncherUpdateInfo? _pendingLauncherUpdate;
         private string _selectedVersion = "Latest";
         private bool _isInitialized = false;
         private string? _pendingInitialVersion;
@@ -342,11 +345,35 @@ namespace YSLauncher
         {
             try
             {
-                await Task.WhenAll(InitializeVersionsAsync(), PerformBackgroundUpdateCheckAsync());
+                await Task.WhenAll(InitializeVersionsAsync(), PerformBackgroundUpdateCheckAsync(), CheckLauncherUpdateAsync());
             }
             catch (Exception ex)
             {
                 AppLogger.Warning("Startup", "One or more startup tasks failed.", ex);
+            }
+        }
+
+        private async Task CheckLauncherUpdateAsync()
+        {
+            try
+            {
+                var update = await LauncherUpdateService.CheckForLauncherUpdateAsync();
+                if (update != null)
+                {
+                    _pendingLauncherUpdate = update;
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        LauncherUpdateButton.IsVisible = true;
+                        string tip = !string.IsNullOrWhiteSpace(update.Message)
+                            ? update.Message
+                            : I18n.T("LauncherUpdateTooltip");
+                        Avalonia.Controls.ToolTip.SetTip(LauncherUpdateButton, tip);
+                    });
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warning("LauncherUpdate", "Failed checking launcher update in background.", ex);
             }
         }
 
@@ -395,10 +422,21 @@ namespace YSLauncher
                 }
             }
 
-            if (cleanRaw.Contains("Prototype")) return "Prototype (2014)";
-            if (cleanRaw.Contains("Benchmarking")) return "Benchmarking Test (2014)";
-            if (cleanRaw.Contains("SchoolTest")) return "School Test (2014)";
-            if (cleanRaw.Contains("FinalRelease")) return "Final Release (Demo)";
+            var mHalloween = System.Text.RegularExpressions.Regex.Match(raw, @"(\d{4}).*Halloween Prototype", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (mHalloween.Success)
+            {
+                return $"Halloween Prototype ({mHalloween.Groups[1].Value})";
+            }
+            if (cleanRaw.Contains("Halloween Prototype", StringComparison.OrdinalIgnoreCase))
+                return "Halloween Prototype (2026)";
+
+            if (cleanRaw.Equals("YandereSimulatorPrototype", StringComparison.OrdinalIgnoreCase) ||
+                (cleanRaw.Contains("Prototype", StringComparison.OrdinalIgnoreCase) && !cleanRaw.Contains("2026")))
+                return "Prototype (2014)";
+
+            if (cleanRaw.Contains("Benchmarking", StringComparison.OrdinalIgnoreCase)) return "Benchmarking Test (2014)";
+            if (cleanRaw.Contains("SchoolTest", StringComparison.OrdinalIgnoreCase)) return "School Test (2014)";
+            if (cleanRaw.Contains("FinalRelease", StringComparison.OrdinalIgnoreCase)) return "Final Release (Demo)";
 
             return cleanRaw;
         }
@@ -1205,6 +1243,12 @@ namespace YSLauncher
             UpdateConfirmYesButton.Content = I18n.T("UpdateConfirmYes");
             UpdateConfirmNoButton.Content = I18n.T("Cancel");
 
+            PoseModInstallTitle.Text = I18n.T("PoseModInstallTitle");
+            PoseModInstallDesc.Text = I18n.T("PoseModInstallDesc");
+            PoseModInstallWarning.Text = I18n.T("PoseModInstallWarning");
+            PoseModInstallYesButton.Content = I18n.T("PoseModInstallYes");
+            PoseModInstallCancelButton.Content = I18n.T("Cancel");
+
             ImportCustomModeTitle.Text = I18n.T("ImportCustomModeTitle");
             ImportCustomModeDesc.Text = I18n.T("ImportCustomModeDesc");
             ImportCustomModeYesButton.Content = I18n.T("ImportCustomModeYes");
@@ -1221,6 +1265,19 @@ namespace YSLauncher
 
             HeartNoticeText.Text = I18n.T("HeartUpdateNotice");
             HeartNoticeOkButton.Content = I18n.T("HeartUpdateNoticeOk");
+
+            if (_pendingLauncherUpdate != null && !string.IsNullOrWhiteSpace(_pendingLauncherUpdate.Message))
+                Avalonia.Controls.ToolTip.SetTip(LauncherUpdateButton, _pendingLauncherUpdate.Message);
+            else
+                Avalonia.Controls.ToolTip.SetTip(LauncherUpdateButton, I18n.T("LauncherUpdateTooltip"));
+
+            LauncherUpdateModalTitle.Text = I18n.T("LauncherUpdateModalTitle");
+            LauncherUpdateModalDesc.Text = (_pendingLauncherUpdate != null && !string.IsNullOrWhiteSpace(_pendingLauncherUpdate.Message))
+                ? _pendingLauncherUpdate.Message
+                : I18n.T("LauncherUpdateModalDesc");
+            LauncherUpdateYesButton.Content = I18n.T("UpdateConfirmYes");
+            LauncherUpdateNoButton.Content = I18n.T("UpdateNotificationLater");
+            Avalonia.Controls.ToolTip.SetTip(NetworkRefreshButton, I18n.T("NetworkRefreshTooltip"));
 
             OrganizeFoldersButtonText.Text = I18n.T("OrganizeBtn");
             OrganizeOnboardingTitle.Text = I18n.T("OrganizeOnboardingTitle");
@@ -1325,6 +1382,14 @@ namespace YSLauncher
                         text += I18n.T("Installed");
                     }
                     cbi.Content = text;
+                    if (VersionComboBox.SelectedItem == cbi)
+                    {
+                        _isUpdatingTextProgrammatically = true;
+                        int idx = VersionComboBox.SelectedIndex;
+                        VersionComboBox.SelectedIndex = -1;
+                        VersionComboBox.SelectedIndex = idx;
+                        _isUpdatingTextProgrammatically = false;
+                    }
                     break;
                 }
             }
@@ -1602,6 +1667,9 @@ namespace YSLauncher
                 return;
             }
             UpdateButton.IsEnabled = !_isPlaying && !_isCheckingUpdates;
+            UpdateButton.Background = UpdateButton.IsEnabled
+                ? new SolidColorBrush(Color.Parse("#4A88C9"))
+                : new SolidColorBrush(Color.Parse("#D3CBC8"));
             var installedMap = _updater.GetInstalledVersionsMap(_installPath);
             var info = _updater.GetInstallationInfo(_installPath, _selectedVersion, installedMap);
             bool isInstalled = info.IsInstalled;
@@ -1651,6 +1719,7 @@ namespace YSLauncher
                     PlayButton.Foreground = Brushes.White;
 
                     UpdateButton.IsEnabled = false;
+                    UpdateButton.Background = new SolidColorBrush(Color.Parse("#D3CBC8"));
                     DeleteButton.IsEnabled = false;
                     DeleteButton.Background = new SolidColorBrush(Color.Parse("#D3CBC8"));
                     VersionComboBox.IsEnabled = false;
@@ -1665,14 +1734,20 @@ namespace YSLauncher
                     PlayButton.IsEnabled = true;
 
                     bool poseModActive = _isPoseModShiftHeld && CanLaunchPoseMod();
+                    bool poseModCanInstall = _isPoseModShiftHeld && !poseModActive && CanInstallPoseMod();
                     PlayButton.Classes.Set("posemod", poseModActive);
-                    PlayText.Text = poseModActive ? "POSEMOD" : I18n.T("Play");
+                    PlayButton.Classes.Set("posemod-install", poseModCanInstall);
+                    PlayButton.Classes.Set("posemod-missing", _isPoseModShiftHeld && !poseModActive && !poseModCanInstall);
+                    PlayText.Text = _isPoseModShiftHeld ? "POSEMOD" : I18n.T("Play");
                     PlayText.Foreground = Brushes.White;
                     PlayIcon.Data = Avalonia.Media.Geometry.Parse("M8 5v14l11-7z");
                     PlayIcon.Foreground = Brushes.White;
-                    PlayButton.Background = new SolidColorBrush(Color.Parse(poseModActive ? "#E53935" : "#E88CA6"));
+                    PlayButton.Background = new SolidColorBrush(Color.Parse(
+                        poseModActive ? "#E53935" :
+                        poseModCanInstall ? "#FF7043" :
+                        _isPoseModShiftHeld ? "#7E0316" : "#E88CA6"));
                     PlayButton.Foreground = Brushes.White;
-                    if (!poseModActive)
+                    if (!poseModActive && !poseModCanInstall && !_isPoseModShiftHeld)
                     {
                         Avalonia.Controls.ToolTip.SetIsOpen(PlayButton, false);
                         Avalonia.Controls.ToolTip.SetTip(PlayButton, null);
@@ -2083,6 +2158,82 @@ namespace YSLauncher
         private void UpdateConfirmNoButton_Click(object? sender, RoutedEventArgs e)
         {
             UpdateConfirmModal.IsVisible = false;
+        }
+
+        private async Task PromptPoseModInstallAsync(string zipPath)
+        {
+            string? gameDir = _updater.GetGameDirectory(_installPath, _selectedVersion);
+            if (string.IsNullOrEmpty(gameDir) && _selectedVersion == "Latest")
+                gameDir = _installPath;
+
+            if (string.IsNullOrEmpty(gameDir) || !Directory.Exists(gameDir))
+            {
+                ShowOperationError(I18n.T("PoseModNotFound"));
+                return;
+            }
+
+            _pendingPoseModZipPath = zipPath;
+            _pendingPoseModTargetDir = gameDir;
+
+            string hash = await Task.Run(() => GameUpdater.ComputeFileSha256(zipPath));
+            bool isOfficial = GameUpdater.KnownOfficialPoseModHashes.Contains(hash);
+
+            PoseModInstallTitle.Text = I18n.T("PoseModInstallTitle");
+            PoseModInstallDesc.Text = I18n.T("PoseModInstallDesc");
+            PoseModInstallWarning.Text = I18n.T("PoseModInstallWarning");
+            PoseModInstallWarning.IsVisible = !isOfficial;
+            PoseModInstallYesButton.Content = I18n.T("PoseModInstallYes");
+            PoseModInstallCancelButton.Content = I18n.T("Cancel");
+            PoseModInstallModal.IsVisible = true;
+        }
+
+        private async void PoseModInstallYesButton_Click(object? sender, RoutedEventArgs e)
+        {
+            PoseModInstallModal.IsVisible = false;
+            string? zipPath = _pendingPoseModZipPath;
+            string? targetDir = _pendingPoseModTargetDir;
+            _pendingPoseModZipPath = null;
+            _pendingPoseModTargetDir = null;
+
+            if (string.IsNullOrEmpty(zipPath) || string.IsNullOrEmpty(targetDir) || !File.Exists(zipPath))
+                return;
+
+            BeginOperation();
+            StatusText.Text = I18n.T("PoseModInstalling");
+            SetStatusStyle("Normal");
+            DownloadProgressBar.IsVisible = true;
+            DownloadProgressBar.IsIndeterminate = true;
+
+            try
+            {
+                bool success = await Task.Run(() => GameUpdater.InstallPoseModFromZip(zipPath, targetDir));
+                if (success)
+                {
+                    StatusText.Text = I18n.T("PoseModInstallSuccess");
+                    SetStatusStyle("Success");
+                }
+                else
+                {
+                    ShowOperationError(I18n.T("PoseModInstallFailed"));
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Error("PoseMod", "Error during PoseMod installation", ex);
+                ShowOperationError($"{I18n.T("PoseModInstallFailed")} ({ex.Message})");
+            }
+            finally
+            {
+                EndOperation();
+                CheckInstallState();
+            }
+        }
+
+        private void PoseModInstallCancelButton_Click(object? sender, RoutedEventArgs e)
+        {
+            PoseModInstallModal.IsVisible = false;
+            _pendingPoseModZipPath = null;
+            _pendingPoseModTargetDir = null;
         }
 
         private async void CustomModeStatusContainer_PointerPressed(object? sender, Avalonia.Input.PointerPressedEventArgs e)
@@ -2516,6 +2667,80 @@ namespace YSLauncher
             NotificationModal.IsVisible = false;
         }
 
+        private async void NetworkRefreshButton_Click(object? sender, RoutedEventArgs e)
+        {
+            if (_operationDepth > 0 || _isCheckingUpdates || _isPlaying) return;
+
+            _updater.ResetNetworkAndCaches(enableDirectDns: true);
+            NetworkRefreshButton.Classes.Set("active", true);
+            StatusText.Text = I18n.T("NetworkRefreshing");
+            SetStatusStyle("Normal");
+
+            await PerformBackgroundUpdateCheckAsync();
+
+            if (_operationError == null)
+            {
+                StatusText.Text = I18n.T("NetworkRefreshDone");
+                SetStatusStyle("Success");
+            }
+        }
+
+        private void LauncherUpdateButton_Click(object? sender, RoutedEventArgs e)
+        {
+            if (_pendingLauncherUpdate == null) return;
+            LauncherUpdateModalTitle.Text = I18n.T("LauncherUpdateModalTitle");
+            LauncherUpdateModalDesc.Text = !string.IsNullOrWhiteSpace(_pendingLauncherUpdate.Message)
+                ? _pendingLauncherUpdate.Message
+                : I18n.T("LauncherUpdateModalDesc");
+            LauncherUpdateStatusText.IsVisible = false;
+            LauncherUpdateProgressBar.IsVisible = false;
+            LauncherUpdateProgressBar.Value = 0;
+            LauncherUpdateYesButton.IsEnabled = true;
+            LauncherUpdateNoButton.IsEnabled = true;
+            LauncherUpdateModal.IsVisible = true;
+        }
+
+        private void LauncherUpdateNoButton_Click(object? sender, RoutedEventArgs e)
+        {
+            LauncherUpdateModal.IsVisible = false;
+        }
+
+        private async void LauncherUpdateYesButton_Click(object? sender, RoutedEventArgs e)
+        {
+            if (_pendingLauncherUpdate == null) return;
+            string? downloadUrl = _pendingLauncherUpdate.GetCurrentPlatformDownloadUrl();
+            if (string.IsNullOrEmpty(downloadUrl))
+            {
+                ShowOperationError("Link de download do launcher não encontrado para esta plataforma.");
+                LauncherUpdateModal.IsVisible = false;
+                return;
+            }
+
+            LauncherUpdateYesButton.IsEnabled = false;
+            LauncherUpdateNoButton.IsEnabled = false;
+            LauncherUpdateStatusText.Text = I18n.T("LauncherUpdateDownloading");
+            LauncherUpdateStatusText.IsVisible = true;
+            LauncherUpdateProgressBar.IsVisible = true;
+            LauncherUpdateProgressBar.Value = 0;
+
+            var progress = new Progress<int>(pct =>
+            {
+                Dispatcher.UIThread.Post(() => LauncherUpdateProgressBar.Value = pct);
+            });
+
+            try
+            {
+                await LauncherUpdateService.DownloadAndApplyUpdateAsync(downloadUrl, progress);
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Error("LauncherUpdate", "Failed to download/apply launcher update.", ex);
+                LauncherUpdateStatusText.Text = "Erro: " + ex.Message;
+                LauncherUpdateYesButton.IsEnabled = true;
+                LauncherUpdateNoButton.IsEnabled = true;
+            }
+        }
+
         private bool ShortcutExists()
         {
             if (OperatingSystem.IsWindows())
@@ -2784,6 +3009,7 @@ Categories=Game;
                 string runnerD3D11 = runnerRoot != null ? Path.Combine(runnerRoot, "d3d11.dll") : "";
 
                 string overrideExport = "";
+                bool isDxmt = !hasD3DMetal && runner != null && LinuxEngine.IsMacDxmtRunner(runnerRoot, runner.Name, runner.TargetFolderName);
                 if (hasD3DMetal)
                 {
                     string system32Dxgi = Path.Combine(prefixPath, "drive_c", "windows", "system32", "dxgi.dll");
@@ -2791,6 +3017,10 @@ Categories=Game;
                     overrideExport = (File.Exists(system32Dxgi) || File.Exists(gameDxgi))
                         ? "export WINEDLLOVERRIDES=\"d3d11=n;dxgi=n\""
                         : "export WINEDLLOVERRIDES=\"d3d11=n,b;d3d10core=n,b\"";
+                }
+                else if (isDxmt)
+                {
+                    overrideExport = "export WINEDLLOVERRIDES=\"d3d11=b;d3d10core=b;dxgi=b\"";
                 }
                 else if (File.Exists(gameD3D11) || File.Exists(dxvkD3D11) || File.Exists(runnerD3D11))
                 {
@@ -2857,6 +3087,12 @@ exec {wineCmd} {EscapeShellArgument(gameExe)}
             return !string.IsNullOrEmpty(gameDir) && GameUpdater.HasPoseMod(gameDir);
         }
 
+        private bool CanInstallPoseMod()
+        {
+            if (string.IsNullOrWhiteSpace(_installPath)) return false;
+            return GameUpdater.FindPoseModZip(_installPath, _selectedVersion, _updater) != null;
+        }
+
         private void SetPoseModShiftState(bool isHeld)
         {
             if (_isPoseModShiftHeld == isHeld) return;
@@ -2886,18 +3122,29 @@ exec {wineCmd} {EscapeShellArgument(gameExe)}
             if (_isPoseModShiftHeld)
             {
                 bool hasPoseMod = CanLaunchPoseMod();
+                bool canInstall = !hasPoseMod && CanInstallPoseMod();
                 PlayText.Text = "POSEMOD";
 
                 if (hasPoseMod)
                 {
                     PlayButton.Classes.Set("posemod-missing", false);
+                    PlayButton.Classes.Set("posemod-install", false);
                     PlayButton.Classes.Set("posemod", true);
                     PlayButton.Background = new SolidColorBrush(Color.Parse("#E53935"));
                     Avalonia.Controls.ToolTip.SetTip(PlayButton, I18n.T("PoseModSavedTooltip"));
                 }
+                else if (canInstall)
+                {
+                    PlayButton.Classes.Set("posemod", false);
+                    PlayButton.Classes.Set("posemod-missing", false);
+                    PlayButton.Classes.Set("posemod-install", true);
+                    PlayButton.Background = new SolidColorBrush(Color.Parse("#FF7043"));
+                    Avalonia.Controls.ToolTip.SetTip(PlayButton, I18n.T("PoseModReadyToInstall"));
+                }
                 else
                 {
                     PlayButton.Classes.Set("posemod", false);
+                    PlayButton.Classes.Set("posemod-install", false);
                     PlayButton.Classes.Set("posemod-missing", true);
                     PlayButton.Background = new SolidColorBrush(Color.Parse("#7E0316"));
                     Avalonia.Controls.ToolTip.SetTip(PlayButton, I18n.T("PoseModNotFound"));
@@ -2914,6 +3161,7 @@ exec {wineCmd} {EscapeShellArgument(gameExe)}
             else
             {
                 PlayButton.Classes.Set("posemod", false);
+                PlayButton.Classes.Set("posemod-install", false);
                 PlayButton.Classes.Set("posemod-missing", false);
                 PlayButton.Background = new SolidColorBrush(Color.Parse("#E88CA6"));
                 PlayText.Text = I18n.T("Play");
@@ -2948,15 +3196,29 @@ exec {wineCmd} {EscapeShellArgument(gameExe)}
                 return;
             }
 
-            if (_isPoseModShiftHeld && !CanLaunchPoseMod())
+            if (_isPoseModShiftHeld)
             {
+                if (CanLaunchPoseMod())
+                {
+                    SetPoseModShiftState(false);
+                    await LaunchGameCoreAsync(launchPoseMod: true);
+                    return;
+                }
+
+                string? zipPath = GameUpdater.FindPoseModZip(_installPath, _selectedVersion, _updater);
+                if (!string.IsNullOrEmpty(zipPath))
+                {
+                    SetPoseModShiftState(false);
+                    await PromptPoseModInstallAsync(zipPath);
+                    return;
+                }
+
                 ShowOperationError(I18n.T("PoseModNotFound"));
                 return;
             }
 
-            bool launchPoseMod = _isPoseModShiftHeld && CanLaunchPoseMod();
             SetPoseModShiftState(false);
-            await LaunchGameCoreAsync(launchPoseMod);
+            await LaunchGameCoreAsync(launchPoseMod: false);
         }
 
         private async Task LaunchGameCoreAsync(bool launchPoseMod = false)

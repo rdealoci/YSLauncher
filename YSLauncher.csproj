@@ -20,6 +20,7 @@
       <IncludeAssets Condition="'$(Configuration)' != 'Debug'">None</IncludeAssets>
       <PrivateAssets Condition="'$(Configuration)' != 'Debug'">All</PrivateAssets>
     </PackageReference>
+    <PackageReference Include="MegaApiClient" Version="1.10.5" />
     <PackageReference Include="SharpCompress" Version="0.50.4" />
   </ItemGroup>
   <ItemGroup>

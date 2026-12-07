@@ -308,6 +308,40 @@ namespace YSLauncher.Platforms.Linux;
                 });
             }
 
+            string localSikarugir10Dir = Path.Combine(runnersBase, "Wine-Sikarugir-10");
+            string? binSikarugir10 = FindMacWineBinary(localSikarugir10Dir);
+            if (string.IsNullOrEmpty(binSikarugir10))
+            {
+                string legacySikarugir10Dir = Path.Combine(installPath, "vers", "runner", "Wine-Sikarugir-10");
+                binSikarugir10 = FindMacWineBinary(legacySikarugir10Dir);
+            }
+
+            if (!string.IsNullOrEmpty(binSikarugir10))
+            {
+                runners.Add(new LinuxRunner
+                {
+                    Name = "Wine Sikarugir 10 (DXMT Beta)",
+                    Path = binSikarugir10,
+                    IsProton = false,
+                    IsRecommended = false,
+                    NeedsDownload = false,
+                    TargetFolderName = "Wine-Sikarugir-10"
+                });
+            }
+            else
+            {
+                runners.Add(new LinuxRunner
+                {
+                    Name = "Wine Sikarugir 10 (DXMT Beta)",
+                    Path = "DOWNLOAD_WINE_SIKARUGIR_10",
+                    IsProton = false,
+                    IsRecommended = false,
+                    NeedsDownload = true,
+                    DownloadUrl = "https://github.com/Sikarugir-App/Engines/releases/download/v1.0/WS12WineSikarugir10.0_8.tar.xz",
+                    TargetFolderName = "Wine-Sikarugir-10"
+                });
+            }
+
             string localGptkDir = Path.Combine(runnersBase, "Game-Porting-Toolkit");
             string? binGptk = FindMacWineBinary(localGptkDir);
             if (string.IsNullOrEmpty(binGptk))
@@ -455,6 +489,36 @@ namespace YSLauncher.Platforms.Linux;
             }
 
             return null;
+        }
+
+        public static bool IsMacDxmtRunner(string? runnerDir, string? runnerName = null, string? targetFolderName = null)
+        {
+            if (!string.IsNullOrEmpty(runnerName) &&
+                (runnerName.Contains("DXMT", StringComparison.OrdinalIgnoreCase) ||
+                 runnerName.Contains("Sikarugir", StringComparison.OrdinalIgnoreCase)))
+                return true;
+
+            if (!string.IsNullOrEmpty(targetFolderName) &&
+                (targetFolderName.Contains("Sikarugir", StringComparison.OrdinalIgnoreCase) ||
+                 targetFolderName.Contains("DXMT", StringComparison.OrdinalIgnoreCase)))
+                return true;
+
+            if (!string.IsNullOrEmpty(runnerDir))
+            {
+                if (runnerDir.Contains("Sikarugir", StringComparison.OrdinalIgnoreCase) ||
+                    runnerDir.Contains("DXMT", StringComparison.OrdinalIgnoreCase))
+                    return true;
+
+                string[] wineMetalCandidates =
+                {
+                    Path.Combine(runnerDir, "wswine.bundle", "lib", "wine", "x86_64-unix", "winemetal.so"),
+                    Path.Combine(runnerDir, "lib", "wine", "x86_64-unix", "winemetal.so")
+                };
+                if (wineMetalCandidates.Any(File.Exists))
+                    return true;
+            }
+
+            return false;
         }
 
         public static string? FindMacD3DMetalFramework(string? runnerRoot)
@@ -668,8 +732,9 @@ namespace YSLauncher.Platforms.Linux;
                 bool isGptk = !string.IsNullOrEmpty(d3dMetalFramework) ||
                               runnerDir.Contains("game-porting-toolkit", StringComparison.OrdinalIgnoreCase) ||
                               runnerDir.Contains("gptk", StringComparison.OrdinalIgnoreCase);
+                bool isDxmt = !isGptk && IsMacDxmtRunner(runnerDir);
 
-                if (!isGptk && !string.IsNullOrEmpty(gameDir) && Directory.Exists(gameDir))
+                if (!isGptk && !isDxmt && !string.IsNullOrEmpty(gameDir) && Directory.Exists(gameDir))
                 {
                     string[] dxvkFiles = { "d3d11.dll", "d3d10core.dll", "dxvk.conf" };
                     foreach (var df in dxvkFiles)
@@ -731,7 +796,7 @@ namespace YSLauncher.Platforms.Linux;
                                 }
                             }
                         }
-                        else
+                        else if (!isDxmt)
                         {
                             string d3d11 = Path.Combine(system32, "d3d11.dll");
                             string d3d10core = Path.Combine(system32, "d3d10core.dll");

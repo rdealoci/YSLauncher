@@ -22,3 +22,4 @@ scripts/
 *.key
 *.cer
 *.crt
+*.log
