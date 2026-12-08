@@ -93,22 +93,39 @@ namespace YSLauncher.Platforms.Linux;
 
         public static async Task<string?> GetLatestGEProtonUrlAsync()
         {
-            using var client = new HttpClient();
-            client.DefaultRequestHeaders.Add("User-Agent", "YSLauncher");
+            using var handler = new HttpClientHandler { AllowAutoRedirect = false };
+            using var redirectClient = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
+            redirectClient.DefaultRequestHeaders.Add("User-Agent", "YSLauncher");
+
             try
             {
-                string json = await client.GetStringAsync("https://api.github.com/repos/GloriousEggroll/proton-ge-custom/releases/latest");
-                using var doc = JsonDocument.Parse(json);
-                if (doc.RootElement.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array)
+                using var resp = await redirectClient.GetAsync("https://github.com/GloriousEggroll/proton-ge-custom/releases/latest");
+                string? location = resp.Headers.Location?.ToString();
+                if (!string.IsNullOrEmpty(location))
                 {
-                    foreach (var asset in assets.EnumerateArray())
+                    int tagIdx = location.LastIndexOf("/tag/", StringComparison.OrdinalIgnoreCase);
+                    if (tagIdx >= 0)
                     {
-                        if (asset.TryGetProperty("browser_download_url", out var urlElement))
+                        string tag = location[(tagIdx + 5)..].Trim().TrimEnd('/');
+                        if (!string.IsNullOrEmpty(tag))
                         {
-                            string? url = urlElement.GetString();
-                            if (!string.IsNullOrEmpty(url) && url.EndsWith("-x86_64.tar.gz", StringComparison.OrdinalIgnoreCase))
+                            string[] candidates =
                             {
-                                return url;
+                                $"https://github.com/GloriousEggroll/proton-ge-custom/releases/download/{tag}/{tag}-x86_64.tar.gz",
+                                $"https://github.com/GloriousEggroll/proton-ge-custom/releases/download/{tag}/{tag}.tar.gz"
+                            };
+
+                            using var checkClient = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+                            checkClient.DefaultRequestHeaders.Add("User-Agent", "YSLauncher");
+
+                            foreach (var url in candidates)
+                            {
+                                using var headReq = new HttpRequestMessage(HttpMethod.Head, url);
+                                using var headResp = await checkClient.SendAsync(headReq, HttpCompletionOption.ResponseHeadersRead);
+                                if (headResp.IsSuccessStatusCode)
+                                {
+                                    return url;
+                                }
                             }
                         }
                     }
@@ -116,7 +133,7 @@ namespace YSLauncher.Platforms.Linux;
             }
             catch (Exception ex)
             {
-                AppLogger.Warning("Runner", "Could not query the latest GE-Proton release.", ex);
+                AppLogger.Warning("Runner", "Could not resolve the latest GE-Proton release.", ex);
             }
             return null;
         }
