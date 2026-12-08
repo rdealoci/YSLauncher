@@ -2,6 +2,8 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
@@ -34,8 +36,33 @@ public class LauncherUpdateInfo
 
 public static class LauncherUpdateService
 {
-    public const string CurrentLauncherVersion = "1.0.0";
+    public const string CurrentLauncherVersion = "1.0.1";
     public const string VersionCheckUrl = "https://raw.githubusercontent.com/rdealoci/YSLauncher/main/version.json";
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern int GetCurrentPackageFullName(ref int packageFullNameLength, StringBuilder? packageFullName);
+
+    public static bool IsStorePackaged()
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        try
+        {
+            int length = 0;
+            int result = GetCurrentPackageFullName(ref length, null);
+            if (result == 0 || result == 122) return true;
+        }
+        catch { }
+
+        try
+        {
+            string? exe = Environment.ProcessPath;
+            if (!string.IsNullOrEmpty(exe) && exe.Contains("\\WindowsApps\\", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        catch { }
+
+        return false;
+    }
 
     private static readonly HttpClient _httpClient = new HttpClient
     {
@@ -44,6 +71,8 @@ public static class LauncherUpdateService
 
     public static async Task<LauncherUpdateInfo?> CheckForLauncherUpdateAsync(CancellationToken cancellationToken = default)
     {
+        if (IsStorePackaged()) return null;
+
         try
         {
             string urlWithBuster = $"{VersionCheckUrl}?_t={DateTimeOffset.UtcNow.ToUnixTimeSeconds()}";
@@ -93,6 +122,8 @@ public static class LauncherUpdateService
 
     public static async Task DownloadAndApplyUpdateAsync(string downloadUrl, IProgress<int>? progress = null, CancellationToken cancellationToken = default)
     {
+        if (IsStorePackaged()) return;
+
         string? currentExe = Environment.ProcessPath;
         if (string.IsNullOrEmpty(currentExe) || !File.Exists(currentExe))
         {
